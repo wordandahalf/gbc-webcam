@@ -61,7 +61,7 @@ TIM_HandleTypeDef htim2;
 DMA_HandleTypeDef hdma_tim2_up;
 
 /* USER CODE BEGIN PV */
-
+#define HSEM_FRAME (1U)
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -88,13 +88,11 @@ void m64282fp_reset(m64282fp_registers_t *registers, bool skip_reconfigure) {
 __attribute__((section("non_cacheable_area"), aligned(8)))
 static uint16_t adc_buffer[128*128 + 2];
 
-static volatile bool should_write_data = false;
-
 void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *hadc) {}
 
 void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc) {
-	should_write_data = true;
-    BSP_LED_Toggle(LED_YELLOW);
+	HAL_HSEM_FastTake(HSEM_FRAME);
+	HAL_HSEM_Release(HSEM_FRAME, 0);
 }
 
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)

@@ -57,7 +57,8 @@ COM_InitTypeDef BspCOMInit;
 __IO uint32_t BspButtonState = BUTTON_RELEASED;
 
 /* USER CODE BEGIN PV */
-
+#define HSEM_FRAME (1U)
+static volatile uint32_t frame_available_flag = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -70,7 +71,7 @@ static void MX_DMA_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-
+static void HSEM_Frame_Init(void);
 /* USER CODE END 0 */
 
 /**
@@ -139,6 +140,7 @@ Error_Handler();
   MX_GPIO_Init();
   MX_DMA_Init();
   /* USER CODE BEGIN 2 */
+  HSEM_Frame_Init();
   // Enter sleep mode; we don't need the M7.
   // HAL_SuspendTick();
   // HAL_PWR_EnterSLEEPMode(PWR_MAINREGULATOR_ON, PWR_SLEEPENTRY_WFI);
@@ -171,7 +173,9 @@ Error_Handler();
   while (1)
   {
     /* USER CODE END WHILE */
-
+	frame_available_flag = 0;
+	while (frame_available_flag == 0) {}
+	BSP_LED_Toggle(LED_RED);
     /* USER CODE BEGIN 3 */
   }
   /* USER CODE END 3 */
@@ -280,7 +284,19 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+void HSEM_Frame_Init()
+{
+	HAL_HSEM_ActivateNotification(__HAL_HSEM_SEMID_TO_MASK(HSEM_FRAME));
 
+	HAL_NVIC_SetPriority(HSEM1_IRQn, 0x0f, 0x00);
+	HAL_NVIC_EnableIRQ(HSEM1_IRQn);
+}
+
+void HAL_HSEM_FreeCallback(uint32_t SemMask)
+{
+  frame_available_flag = 1;
+  HAL_HSEM_ActivateNotification(__HAL_HSEM_SEMID_TO_MASK(HSEM_FRAME));
+}
 /* USER CODE END 4 */
 
 /**
