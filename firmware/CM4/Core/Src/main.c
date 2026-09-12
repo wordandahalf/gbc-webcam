@@ -85,8 +85,7 @@ void m64282fp_reset(m64282fp_registers_t *registers, bool skip_reconfigure) {
   HAL_TIM_Base_Start(&htim2);
 }
 
-__attribute__((section("non_cacheable_area"), aligned(8)))
-static uint16_t adc_buffer[128*128 + 2];
+static volatile uint16_t *frame_buffer = (uint16_t*) 0x38000000;
 
 void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *hadc) {}
 
@@ -99,7 +98,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
   switch (GPIO_Pin) {
     case PIN_READ_BLUE:
-      if (HAL_ADC_Start_DMA(&hadc1, (uint32_t*) adc_buffer, 128 * 128) != HAL_OK) {
+      if (HAL_ADC_Start_DMA(&hadc1, (uint32_t*) frame_buffer, 128 * 128) != HAL_OK) {
         Error_Handler();
       }
       BSP_LED_Toggle(LED_GREEN);

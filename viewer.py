@@ -8,7 +8,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from serial import Serial, SerialException
 from serial.tools.list_ports import comports
-from serial.threaded import Packetizer, ReaderThread
+from serial.threaded import ReaderThread, Packetizer
 import traceback
 
 CONFIG_FILE = '.gbc-webcam.config.json'
@@ -48,13 +48,16 @@ def get_port():
     if len(candidates) == 0:
         return None
 
-    return Serial(port=candidates[0].device, baudrate=BAUD)
+    device = candidates[0].device
+    serial = Serial(port=device, baudrate=BAUD, timeout=1)
+
+    print(f"Opening '{device}'.")
+    return serial
 
 
 class SensorStream(Packetizer):
-    """pySerial Packetizer that streams WIDTH x HEIGHT + PADDING frames, delimited by TERMINATOR"""
-    TERMINATOR = bytes([0xaa, 0x55])
-    TERMINATOR = bytes([ 0xde, 0xad, 0xbe, 0xef ])
+    """pySerial Packetizer that streams WIDTH x HEIGHT frames, delimited by TERMINATOR"""
+    TERMINATOR = bytes([ 0xad, 0xde, 0xef, 0xbe ])
     viewer = None
 
     def connection_made(self, transport):
@@ -62,9 +65,11 @@ class SensorStream(Packetizer):
         viewer.send_buttton.config(state=tk.NORMAL)
         viewer.connect_button.config(state=tk.DISABLED)
 
+    def data_received(self, data):
+        super(SensorStream, self).data_received(data)
+
     def handle_packet(self, packet):
         viewer.on_data(packet)
-        print("got data")
 
     def connection_lost(self, exc):
         if exc is not None:
@@ -122,7 +127,7 @@ class Viewer:
         plt.ion()
         self.fig, (self.ax_image, self.ax_hist) = plt.subplots(1, 2, figsize=(10, 5))
 
-        image = np.zeros((HEIGHT - BACK_PORCH, WIDTH), dtype=np.uint8)
+        image = np.zeros((HEIGHT, WIDTH), dtype=np.uint8)
         self.im_display = self.ax_image.imshow(image, cmap='gray', vmin=0, vmax=255)
         self.ax_image.set_title('Streamed Frames', y=1.055)
         self.ax_image_fps = self.ax_image.text(0.5, 1.02, f"0 fps", ha='center', fontsize=10, color='#555',
@@ -174,7 +179,7 @@ class Viewer:
         
         calib = list(map(float, self.register_values['black_calibration'].get().split(',')))
         if len(calib) != 2: calib = [1,0]
-        frame = calib[0] * (np.roll(frame, shift=-int(self.register_values['dma_shift_delay'].get()))[0:(HEIGHT-BACK_PORCH), 0:WIDTH] + calib[1])
+        # frame = calib[0] * (np.roll(frame, shift=-int(self.register_values['dma_shift_delay'].get()))[0:(HEIGHT-BACK_PORCH), 0:WIDTH] + calib[1])
 
         self.im_display.set_data(frame)
         self.hist_data, _ = np.histogram(frame, bins=self.hist_bins)
