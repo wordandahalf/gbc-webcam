@@ -1,3 +1,4 @@
+from io import BytesIO
 from os import path
 import json
 import sys
@@ -6,6 +7,7 @@ import tkinter as tk
 from tkinter import ttk
 import matplotlib.pyplot as plt
 import numpy as np
+from PIL import Image
 from serial import Serial, SerialException
 from serial.tools.list_ports import comports
 from serial.threaded import ReaderThread, Packetizer
@@ -20,6 +22,10 @@ WIDTH = SENSOR_RESOLUTION[0]
 HEIGHT = SENSOR_RESOLUTION[1]
 BACK_PORCH = 5
 PADDING = 256
+
+# start- and end-of image delimiters for the JPEG stream
+JPEG_SOI = bytes([ 0xff, 0xd8 ])
+JPEG_EOI = bytes([ 0xff, 0xd9 ])
 
 REGISTER_FIELDS = {
     'output_reference': (6, tk.Entry),
@@ -56,8 +62,8 @@ def get_port():
 
 
 class SensorStream(Packetizer):
-    """pySerial Packetizer that streams WIDTH x HEIGHT frames, delimited by TERMINATOR"""
-    TERMINATOR = bytes([ 0xad, 0xde, 0xef, 0xbe ])
+    """pySerial Packetizer that streams JPEG frames, split on the end-of-image marker"""
+    TERMINATOR = JPEG_EOI
     viewer = None
 
     def connection_made(self, transport):
@@ -168,15 +174,23 @@ class Viewer:
         self.root.destroy()
     
     def on_data(self, data):
+        start = data.find(JPEG_SOI)
+        if start < 0:
+            return
+
+        # the packetizer strips the terminator, which is part of the image
+        try:
+            frame = np.asarray(Image.open(BytesIO(bytes(data[start:]) + JPEG_EOI)))
+        except (OSError, SyntaxError, ValueError) as e:
+            print(f"Dropping corrupt frame: {e}")
+            return
+
+        if frame.shape != (HEIGHT, WIDTH):
+            print(f"Dropping frame with unexpected shape: {frame.shape}")
+            return
+
         self.frame_count += 1
 
-        raw_frame = np.frombuffer(data[0:(len(data) // 2) * 2], dtype=np.uint16).astype(np.float32) / 256
-        N = min(HEIGHT * WIDTH, len(raw_frame))
-
-        frame = np.zeros((HEIGHT, WIDTH)).ravel()
-        frame[0:N] = raw_frame[0:N]
-        frame = np.roll(frame.reshape((HEIGHT, WIDTH)), shift=5, axis=1)
-        
         calib = list(map(float, self.register_values['black_calibration'].get().split(',')))
         if len(calib) != 2: calib = [1,0]
         # frame = calib[0] * (np.roll(frame, shift=-int(self.register_values['dma_shift_delay'].get()))[0:(HEIGHT-BACK_PORCH), 0:WIDTH] + calib[1])

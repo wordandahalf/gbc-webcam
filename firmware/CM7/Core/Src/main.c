@@ -17,7 +17,6 @@
   */
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
-#include <string.h>
 #include "main.h"
 
 /* Private includes ----------------------------------------------------------*/
@@ -56,13 +55,29 @@
 
 __IO uint32_t BspButtonState = BUTTON_RELEASED;
 
+JPEG_HandleTypeDef hjpeg;
+
 UART_HandleTypeDef huart3;
 
 /* USER CODE BEGIN PV */
 #define HSEM_FRAME (1U)
+
+#define FRAME_WIDTH       128U
+#define FRAME_HEIGHT      128U
+#define FRAME_PIXELS      (FRAME_WIDTH * FRAME_HEIGHT)
+#define FRAME_COLUMN_WRAP 9U // the readout is offset by this many columns
+#define MCU_SIZE          8U
+#define JPEG_QUALITY      100U
+#define JPEG_BUFFER_SIZE  (16U * 1024U)
+#define JPEG_TIMEOUT_MS   100U
+
 static volatile uint32_t frame_available_flag = 0;
-static volatile uint16_t uart_buffer[128 * 128 + 2];
-static volatile uint16_t *frame_buffer = (uint16_t*) 0x38000000;
+static const volatile uint16_t *frame_buffer = (const uint16_t*) 0x38000000;
+
+static uint8_t mcu_buffer[FRAME_PIXELS] __attribute__((aligned(4)));
+static uint8_t jpeg_buffer[JPEG_BUFFER_SIZE] __attribute__((aligned(4)));
+static uint32_t jpeg_output_length = 0;
+static uint32_t jpeg_output_chunks = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -70,6 +85,7 @@ void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_DMA_Init(void);
 static void MX_USART3_UART_Init(void);
+static void MX_JPEG_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -77,6 +93,9 @@ static void MX_USART3_UART_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 static void HSEM_Frame_Init(void);
+static void JPEG_Configure(void);
+static void frame_to_mcus(void);
+static uint32_t jpeg_encode(void);
 /* USER CODE END 0 */
 
 /**
@@ -137,20 +156,17 @@ Error_Handler();
 /* USER CODE END Boot_Mode_Sequence_2 */
 
   /* USER CODE BEGIN SysInit */
-  memset((uint8_t*)uart_buffer, 0, 128 * 128 * 2);
-  uart_buffer[128 * 128] = 0xdead;
-  uart_buffer[128 * 128 + 1] = 0xbeef;
+
   /* USER CODE END SysInit */
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_DMA_Init();
   MX_USART3_UART_Init();
+  MX_JPEG_Init();
   /* USER CODE BEGIN 2 */
   HSEM_Frame_Init();
-  // Enter sleep mode; we don't need the M7.
-  // HAL_SuspendTick();
-  // HAL_PWR_EnterSLEEPMode(PWR_MAINREGULATOR_ON, PWR_SLEEPENTRY_WFI);
+  JPEG_Configure();
   /* USER CODE END 2 */
 
   /* Initialize leds */
@@ -174,8 +190,14 @@ Error_Handler();
     frame_available_flag = 0;
     while (frame_available_flag == 0) {}
     BSP_LED_Toggle(LED_RED);
-    memcpy((uint8_t*)uart_buffer, (uint8_t*)frame_buffer, 2 * 128 * 128);
-    HAL_UART_Transmit(&huart3, (uint8_t*)uart_buffer, (128 * 128 + 2) * 2, -1);
+
+    // copy out of the shared buffer first, before CM4 starts the next frame
+    frame_to_mcus();
+    uint32_t length = jpeg_encode();
+    if (length > 0)
+    {
+      HAL_UART_Transmit(&huart3, jpeg_buffer, length, HAL_MAX_DELAY);
+    }
   }
   /* USER CODE END 3 */
 }
@@ -232,6 +254,32 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
+}
+
+/**
+  * @brief JPEG Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_JPEG_Init(void)
+{
+
+  /* USER CODE BEGIN JPEG_Init 0 */
+
+  /* USER CODE END JPEG_Init 0 */
+
+  /* USER CODE BEGIN JPEG_Init 1 */
+
+  /* USER CODE END JPEG_Init 1 */
+  hjpeg.Instance = JPEG;
+  if (HAL_JPEG_Init(&hjpeg) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN JPEG_Init 2 */
+
+  /* USER CODE END JPEG_Init 2 */
+
 }
 
 /**
@@ -331,6 +379,81 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+static void JPEG_Configure(void)
+{
+  JPEG_ConfTypeDef cfg = {0};
+  cfg.ColorSpace = JPEG_GRAYSCALE_COLORSPACE;
+  cfg.ChromaSubsampling = JPEG_444_SUBSAMPLING;
+  cfg.ImageWidth = FRAME_WIDTH;
+  cfg.ImageHeight = FRAME_HEIGHT;
+  cfg.ImageQuality = JPEG_QUALITY;
+
+  if (HAL_JPEG_ConfigEncoding(&hjpeg, &cfg) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
+// reorders the raster frame into the 8x8 blocks the codec expects, keeping the
+// top 8 bits of each sample and undoing the column offset of the readout.
+static void frame_to_mcus(void)
+{
+  uint8_t *out = mcu_buffer;
+
+  for (uint32_t block_y = 0; block_y < FRAME_HEIGHT; block_y += MCU_SIZE)
+  {
+    for (uint32_t block_x = 0; block_x < FRAME_WIDTH; block_x += MCU_SIZE)
+    {
+      for (uint32_t y = block_y; y < block_y + MCU_SIZE; y++)
+      {
+        for (uint32_t x = block_x; x < block_x + MCU_SIZE; x++)
+        {
+          uint32_t src_x = (x + FRAME_WIDTH - FRAME_COLUMN_WRAP) % FRAME_WIDTH;
+          *out++ = frame_buffer[y * FRAME_WIDTH + src_x] >> 8;
+        }
+      }
+    }
+  }
+}
+
+// encodes mcu_buffer into jpeg_buffer. Returns the length of the JPEG up to and
+// including its end-of-image marker, or 0 on failure.
+static uint32_t jpeg_encode(void)
+{
+  jpeg_output_length = 0;
+  jpeg_output_chunks = 0;
+
+  if (HAL_JPEG_Encode(&hjpeg, mcu_buffer, sizeof(mcu_buffer),
+                      jpeg_buffer, sizeof(jpeg_buffer), JPEG_TIMEOUT_MS) != HAL_OK)
+  {
+    HAL_JPEG_Abort(&hjpeg);
+    return 0;
+  }
+
+  // more than one chunk means the output did not fit and wrapped around
+  if (jpeg_output_chunks != 1)
+  {
+    return 0;
+  }
+
+  // the output is padded to a word boundary; trim back to the EOI marker
+  for (uint32_t end = jpeg_output_length; end >= 2; end--)
+  {
+    if (jpeg_buffer[end - 2] == 0xFF && jpeg_buffer[end - 1] == 0xD9)
+    {
+      return end;
+    }
+  }
+
+  return 0;
+}
+
+void HAL_JPEG_DataReadyCallback(JPEG_HandleTypeDef *hjpeg, uint8_t *pDataOut, uint32_t OutDataLength)
+{
+  jpeg_output_length = OutDataLength;
+  jpeg_output_chunks++;
+}
+
 void HSEM_Frame_Init()
 {
 	HAL_HSEM_ActivateNotification(__HAL_HSEM_SEMID_TO_MASK(HSEM_FRAME));
